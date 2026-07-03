@@ -1,0 +1,13 @@
+# Netlify build configuration for Collaborator (Next.js).
+# The official Next.js plugin handles SSR, Server Actions, and routing —
+# server components and the app's middleware deploy as Netlify functions.
+
+[build]
+  command = "npm run build"
+  publish = ".next"
+
+[build.environment]
+  NODE_VERSION = "20"
+
+[[plugins]]
+  package = "@netlify/plugin-nextjs"

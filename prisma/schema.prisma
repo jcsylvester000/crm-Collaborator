@@ -1,0 +1,351 @@
+// Collaborator — Neon.tech Postgres schema
+//
+// The Database Engineer's clean redesign of Twenty's standard CRM objects for
+// a single-workspace MVP. This schema IS wired into the app: when DATABASE_URL
+// is set, src/lib/data/repositories.ts uses the Prisma implementation
+// (repositories.prisma.ts) against this schema; otherwise it falls back to the
+// in-memory store. Types here intentionally mirror src/lib/data/types.ts.
+
+generator client {
+  provider = "prisma-client-js"
+  // "native" for local dev; the rhel target is what Netlify's serverless
+  // functions (AWS Lambda) need at runtime.
+  binaryTargets = ["native", "rhel-openssl-3.0.x"]
+}
+
+datasource db {
+  provider  = "postgresql"
+  url       = env("DATABASE_URL")
+  directUrl = env("DIRECT_URL")
+}
+
+enum OpportunityStage {
+  NEW
+  SCREENING
+  MEETING
+  PROPOSAL
+  CUSTOMER
+  LOST
+}
+
+enum TaskStatus {
+  TODO
+  IN_PROGRESS
+  DONE
+}
+
+enum ActivityType {
+  NOTE
+  TASK
+  FIELD_UPDATE
+  RECORD_CREATED
+}
+
+enum TargetType {
+  PERSON
+  COMPANY
+  OPPORTUNITY
+}
+
+enum AppointmentType {
+  MEETING
+  CALL
+  DEMO
+  FOLLOW_UP
+  DEADLINE
+  PERSONAL
+  OTHER
+}
+
+enum Role {
+  ADMIN
+  MEMBER
+  VIEWER
+}
+
+model WorkspaceMember {
+  id           String    @id @default(uuid())
+  name         String
+  email        String    @unique
+  avatarUrl    String?
+  role         Role      @default(MEMBER)
+  passwordHash String?
+  active       Boolean   @default(true)
+  lastActiveAt DateTime?
+  createdAt    DateTime  @default(now())
+
+  ownedOpportunities Opportunity[] @relation("OpportunityOwner")
+  assignedTasks      Task[]        @relation("TaskAssignee")
+  authoredNotes      Note[]        @relation("NoteAuthor")
+  sessions           Session[]
+  savedViews         SavedView[]
+  favorites          Favorite[]
+  calendarEvents     CalendarEvent[]
+  dashboardConfig    DashboardConfig?
+}
+
+// Per-user configurable dashboard. `widgets` is a JSON array of
+// { type, width } matching DashboardWidget[] in src/lib/data/types.ts.
+model DashboardConfig {
+  id        String          @id @default(uuid())
+  ownerId   String          @unique
+  owner     WorkspaceMember @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+  widgets   Json
+  updatedAt DateTime        @updatedAt
+}
+
+// A personal calendar appointment. Optionally linked to a record via the
+// polymorphic target. Per-user (ownerId).
+model CalendarEvent {
+  id         String          @id @default(uuid())
+  ownerId    String
+  owner      WorkspaceMember @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+  title      String
+  type       AppointmentType @default(MEETING)
+  startAt    DateTime
+  endAt      DateTime
+  allDay     Boolean         @default(false)
+  location   String?
+  notes      String?
+  targetType TargetType?
+  targetId   String?
+  createdAt  DateTime        @default(now())
+
+  @@index([ownerId, startAt])
+  @@index([targetType, targetId])
+}
+
+// A saved table configuration (sort, filters, group-by, hidden columns) for an
+// object, owned by a member. The `config` JSON matches ViewConfig in
+// src/lib/data/types.ts.
+model SavedView {
+  id         String     @id @default(uuid())
+  objectType TargetType
+  ownerId    String
+  owner      WorkspaceMember @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+  name       String
+  config     Json
+  createdAt  DateTime   @default(now())
+
+  @@index([objectType, ownerId])
+}
+
+// A member's starred record (polymorphic target), shown in the sidebar and the
+// /favorites page.
+model Favorite {
+  id         String     @id @default(uuid())
+  ownerId    String
+  owner      WorkspaceMember @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+  targetType TargetType
+  targetId   String
+  createdAt  DateTime   @default(now())
+
+  @@unique([ownerId, targetType, targetId])
+  @@index([ownerId])
+}
+
+// DB-backed sessions. The session token lives in an httpOnly cookie; the row
+// is validated (and expired rows rejected) on every authenticated request.
+model Session {
+  id        String   @id @default(uuid())
+  token     String   @unique
+  memberId  String
+  member    WorkspaceMember @relation(fields: [memberId], references: [id], onDelete: Cascade)
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+
+  @@index([memberId])
+}
+
+// Pending team invitations. Accepting one creates a WorkspaceMember with the
+// invited role, then the invitation row is deleted.
+model Invitation {
+  id            String   @id @default(uuid())
+  email         String   @unique
+  role          Role     @default(MEMBER)
+  token         String   @unique
+  invitedByName String?
+  createdAt     DateTime @default(now())
+  expiresAt     DateTime
+}
+
+model Company {
+  id            String   @id @default(uuid())
+  name          String
+  domainName    String?
+  address       String?
+  employees     Int?
+  annualRevenue Int?
+  linkedinUrl   String?
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  people        Person[]
+  opportunities Opportunity[]
+
+  @@index([name])
+}
+
+model Person {
+  id        String   @id @default(uuid())
+  firstName String
+  lastName  String
+  email     String?
+  phone     String?
+  jobTitle  String?
+  city      String?
+  linkedinUrl String?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  companyId String?
+  company   Company? @relation(fields: [companyId], references: [id], onDelete: SetNull)
+
+  opportunities Opportunity[]
+
+  @@index([companyId])
+  @@index([lastName])
+}
+
+model Opportunity {
+  id        String           @id @default(uuid())
+  name      String
+  amount    Int?
+  stage     OpportunityStage @default(NEW)
+  closeDate DateTime?
+  createdAt DateTime         @default(now())
+  updatedAt DateTime         @updatedAt
+
+  companyId String?
+  company   Company? @relation(fields: [companyId], references: [id], onDelete: SetNull)
+
+  pointOfContactId String?
+  pointOfContact   Person? @relation(fields: [pointOfContactId], references: [id], onDelete: SetNull)
+
+  ownerId String?
+  owner   WorkspaceMember? @relation("OpportunityOwner", fields: [ownerId], references: [id], onDelete: SetNull)
+
+  @@index([stage])
+  @@index([companyId])
+}
+
+// Notes and Tasks attach to any record through a polymorphic target,
+// mirroring Twenty's note-target / task-target junction pattern.
+model Note {
+  id        String   @id @default(uuid())
+  title     String
+  body      String?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  authorId String?
+  author   WorkspaceMember? @relation("NoteAuthor", fields: [authorId], references: [id], onDelete: SetNull)
+
+  targets NoteTarget[]
+}
+
+model NoteTarget {
+  id         String     @id @default(uuid())
+  noteId     String
+  note       Note       @relation(fields: [noteId], references: [id], onDelete: Cascade)
+  targetType TargetType
+  targetId   String
+
+  @@index([targetType, targetId])
+}
+
+model Task {
+  id        String     @id @default(uuid())
+  title     String
+  body      String?
+  status    TaskStatus @default(TODO)
+  dueDate   DateTime?
+  createdAt DateTime   @default(now())
+  updatedAt DateTime   @updatedAt
+
+  assigneeId String?
+  assignee   WorkspaceMember? @relation("TaskAssignee", fields: [assigneeId], references: [id], onDelete: SetNull)
+
+  targets TaskTarget[]
+}
+
+model TaskTarget {
+  id         String     @id @default(uuid())
+  taskId     String
+  task       Task       @relation(fields: [taskId], references: [id], onDelete: Cascade)
+  targetType TargetType
+  targetId   String
+
+  @@index([targetType, targetId])
+}
+
+model TimelineActivity {
+  id         String       @id @default(uuid())
+  type       ActivityType
+  summary    String
+  createdAt  DateTime     @default(now())
+  targetType TargetType
+  targetId   String
+  actorName  String?
+
+  @@index([targetType, targetId])
+}
+
+// File attachment on any record. Binary is stored inline as `bytea` (data),
+// capped at ~5 MB by the upload route — see MAX_ATTACHMENT_BYTES. For larger
+// files, swap `data` for an object-store URL later.
+model Attachment {
+  id           String     @id @default(uuid())
+  fileName     String
+  mimeType     String
+  size         Int
+  data         Bytes
+  targetType   TargetType
+  targetId     String
+  uploaderName String?
+  createdAt    DateTime   @default(now())
+
+  @@index([targetType, targetId])
+}
+
+// A simple When→Then automation rule (workspace-level, admin-managed). Runs
+// synchronously inside the server action that fires the trigger. Trigger and
+// action are fixed string enums validated in code; params are nullable columns.
+model Automation {
+  id              String           @id @default(uuid())
+  name            String
+  enabled         Boolean          @default(true)
+  trigger         String
+  triggerStage    OpportunityStage?
+  action          String
+  taskTitle       String?
+  taskDueInDays   Int?
+  noteTitle       String?
+  noteBody        String?
+  activitySummary String?
+  createdAt       DateTime         @default(now())
+
+  @@index([trigger, enabled])
+}
+
+// Single-row workspace configuration (id is a fixed sentinel).
+model WorkspaceSettings {
+  id              String @id @default("workspace")
+  name            String @default("Collaborator")
+  attachmentCapMb Int    @default(5)
+}
+
+// Workspace-wide audit trail of admin/security events (role changes,
+// deactivations, invitations, destructive data actions, sign-ins). Distinct
+// from TimelineActivity, which is per-record.
+model AuditLog {
+  id        String   @id @default(uuid())
+  action    String
+  summary   String
+  actorId   String?
+  actorName String?
+  createdAt DateTime @default(now())
+
+  @@index([createdAt])
+  @@index([action])
+}
